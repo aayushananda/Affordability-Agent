@@ -11,7 +11,7 @@ This module owns two things the rest of the pipeline depends on:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Iterable, Optional
 
@@ -104,13 +104,58 @@ class Dataset:
             events_by_id=events_by_id,
         )
 
-    def state_for(self, user_id: str, as_of: date) -> "UserFinancialState":
+    def state_for(self, user_id: str, as_of: date, evidence=None) -> "UserFinancialState":
+        events = self.events_by_user.get(user_id, [])
+        if evidence is not None:
+            events = apply_evidence_to_events(events, evidence)
         return UserFinancialState(
             profile=self.profiles[user_id],
-            events=self.events_by_user.get(user_id, []),
+            events=events,
             rates=self.exchange_rates,
             as_of=as_of,
         )
+
+
+def apply_evidence_to_events(events: list[FinancialEvent], evidence) -> list[FinancialEvent]:
+    """Rewrite event rows according to validated evidence deltas.
+
+    Applied here rather than inside the forecast so recurrence detection sees the
+    corrected amounts and dates too. Every delta has already passed
+    evidence.reject_unsafe_delta(); this function does no validation of its own and
+    must never be called with raw model output.
+    """
+    adjusted: list[FinancialEvent] = []
+    for event in events:
+        if event.event_id in evidence.cancellations:
+            # "cancelled" is already a dead status everywhere downstream.
+            adjusted.append(replace(event, status="cancelled"))
+            continue
+
+        amount = event.amount
+        if event.event_id in evidence.amendments:
+            amount = evidence.amendments[event.event_id]
+        elif event.amount is None:
+            amount = evidence.amount_resolutions.get(
+                event.event_id, evidence.blank_amount_fallbacks.get(event.event_id)
+            )
+
+        event_date = event.event_date
+        settlement_date = event.settlement_date
+        if event.event_id in evidence.delays:
+            event_date = evidence.delays[event.event_id]
+            settlement_date = evidence.delays[event.event_id]
+
+        if (amount, event_date, settlement_date) != (
+            event.amount, event.event_date, event.settlement_date
+        ):
+            event = replace(
+                event,
+                amount=amount,
+                event_date=event_date,
+                settlement_date=settlement_date,
+            )
+        adjusted.append(event)
+    return adjusted
 
 
 @dataclass

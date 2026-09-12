@@ -78,8 +78,14 @@ class Forecast:
         return self.trough - self.minimum_balance
 
 
-def build_forecast(dataset, user_id: str, as_of: date, config: ForecastConfig = DEFAULT_CONFIG) -> Forecast:
-    state = dataset.state_for(user_id, as_of)
+def build_forecast(
+    dataset,
+    user_id: str,
+    as_of: date,
+    config: ForecastConfig = DEFAULT_CONFIG,
+    evidence=None,
+) -> Forecast:
+    state = dataset.state_for(user_id, as_of, evidence=evidence)
     profile = state.profile
     horizon_end = as_of + timedelta(days=config.horizon_days)
 
@@ -107,10 +113,12 @@ def build_forecast(dataset, user_id: str, as_of: date, config: ForecastConfig = 
     # 2. Recurring series, projected strictly after their anchor.
     detection = detect_series(state, config)
     committed_slots = {(f.on, f.reference) for f in flows}
+    overrides = evidence.recurring_amount_overrides if evidence is not None else {}
     for series in detection.series:
         if series.is_income and not config.project_income:
             continue
-        signed = series.amount if series.is_income else -series.amount
+        amount = overrides.get(series.key.category, series.amount)
+        signed = amount if series.is_income else -amount
         for occurrence in series.occurrences(as_of, horizon_end):
             flows.append(
                 CashFlow(
@@ -121,6 +129,24 @@ def build_forecast(dataset, user_id: str, as_of: date, config: ForecastConfig = 
                     reference=str(series.key),
                 )
             )
+
+    # 3. Recurring commitments stated by evidence with no matching event row.
+    if evidence is not None:
+        for commitment in evidence.new_commitments:
+            signed = commitment.amount if commitment.direction == "credit" else -commitment.amount
+            occurrence = commitment.start_date
+            while occurrence <= horizon_end:
+                if occurrence >= as_of:
+                    flows.append(
+                        CashFlow(
+                            on=occurrence,
+                            amount=signed,
+                            source="recurring",
+                            label=f"{commitment.category} [EVIDENCE]",
+                            reference=f"evidence:{commitment.category}",
+                        )
+                    )
+                occurrence += timedelta(days=commitment.frequency_days)
 
     flows.sort(key=lambda f: (f.on, f.reference))
 

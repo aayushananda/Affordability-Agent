@@ -26,6 +26,7 @@ CODE_DIR = Path(__file__).resolve().parent.parent
 if str(CODE_DIR) not in sys.path:
     sys.path.insert(0, str(CODE_DIR))
 
+from evidence import EvidenceCache, resolve_evidence  # noqa: E402
 from financial_state import Dataset  # noqa: E402
 from forecast import build_forecast  # noqa: E402
 from loaders import SolvedSample, load_solved_samples  # noqa: E402
@@ -52,11 +53,16 @@ def dummy_predictions(dataset: Dataset, samples: list[SolvedSample]) -> dict[str
     }
 
 
-def agent_predictions(dataset: Dataset, samples: list[SolvedSample]) -> dict[str, Prediction]:
-    """The real pipeline: forecast -> planner."""
+def _predict(dataset: Dataset, samples: list[SolvedSample], use_evidence: bool) -> dict[str, Prediction]:
+    """forecast -> planner, optionally with the evidence layer applied."""
+    cache = EvidenceCache() if use_evidence else None
     out = {}
     for sample in samples:
-        forecast = build_forecast(dataset, sample.user_id, sample.request_date)
+        evidence = None
+        if use_evidence:
+            # Cache-only: scoring never makes a live call, so the number is stable.
+            evidence = resolve_evidence(dataset, sample, client=None, cache=cache)
+        forecast = build_forecast(dataset, sample.user_id, sample.request_date, evidence=evidence)
         out[sample.request_id] = plan_request(
             request=sample,
             profile=dataset.profiles[sample.user_id],
@@ -67,7 +73,23 @@ def agent_predictions(dataset: Dataset, samples: list[SolvedSample]) -> dict[str
     return out
 
 
-PREDICTORS = {"dummy": dummy_predictions, "agent": agent_predictions}
+def agent_predictions(dataset: Dataset, samples: list[SolvedSample]) -> dict[str, Prediction]:
+    """Deterministic core only - the Phase 3 baseline."""
+    return _predict(dataset, samples, use_evidence=False)
+
+
+def agent_with_evidence_predictions(
+    dataset: Dataset, samples: list[SolvedSample]
+) -> dict[str, Prediction]:
+    """Deterministic core plus the Phase 4 evidence layer."""
+    return _predict(dataset, samples, use_evidence=True)
+
+
+PREDICTORS = {
+    "dummy": dummy_predictions,
+    "agent": agent_predictions,
+    "agent-evidence": agent_with_evidence_predictions,
+}
 
 
 def evidence_free_request_ids(dataset: Dataset, samples: list[SolvedSample]) -> set[str]:

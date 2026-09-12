@@ -30,6 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from evidence import EvidenceCache, resolve_evidence  # noqa: E402
 from financial_state import Dataset  # noqa: E402
 from forecast import build_forecast, explain as explain_forecast  # noqa: E402
 from loaders import OUTPUT_COLUMNS, REPO_ROOT, load_requests, parse_date  # noqa: E402
@@ -39,11 +40,19 @@ from validators import summarise, validate_output_rows, validate_prediction  # n
 OUTPUT_PATH = REPO_ROOT / "output.csv"
 
 
-def run_all(dataset: Dataset, requests) -> tuple[list[Prediction], list]:
+def run_all(dataset: Dataset, requests, use_evidence: bool = True) -> tuple[list[Prediction], list]:
     predictions: list[Prediction] = []
     findings = []
+    cache = EvidenceCache() if use_evidence else None
     for request in requests:
-        forecast = build_forecast(dataset, request.user_id, request.request_date)
+        evidence = None
+        if use_evidence:
+            # Cache-only by design: writing output.csv never makes a live API call,
+            # so the file is reproducible from the committed cache with no key.
+            evidence = resolve_evidence(dataset, request, client=None, cache=cache)
+        forecast = build_forecast(
+            dataset, request.user_id, request.request_date, evidence=evidence
+        )
         options = dataset.payment_options.get(request.request_id, [])
         prediction = plan_request(
             request=request,
@@ -85,6 +94,11 @@ def main() -> None:
     parser.add_argument("--explain", nargs=2, metavar=("USER_ID", "DATE"))
     parser.add_argument("--all-days", action="store_true")
     parser.add_argument("--distribution", action="store_true", help="print counts, do not write")
+    parser.add_argument(
+        "--no-evidence",
+        action="store_true",
+        help="deterministic core only, skipping the Phase 4 evidence layer",
+    )
     args = parser.parse_args()
 
     dataset = Dataset.load()
@@ -96,7 +110,9 @@ def main() -> None:
         return
 
     requests = load_requests()
-    predictions, findings = run_all(dataset, requests)
+    use_evidence = not args.no_evidence
+    print(f"evidence layer: {'ON (from committed cache)' if use_evidence else 'OFF'}")
+    predictions, findings = run_all(dataset, requests, use_evidence=use_evidence)
     rows = [p.as_row() for p in predictions]
     findings.extend(validate_output_rows(rows, requests))
 
