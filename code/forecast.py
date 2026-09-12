@@ -170,6 +170,43 @@ def safe_amount_today(
     return round(max(0.0, min(requested_amount, forecast.headroom)), 2)
 
 
+def trough_with_adjustments(
+    forecast: Forecast,
+    payments: list[tuple[date, float]],
+    stopped: frozenset[str] = frozenset(),
+    reduced: Optional[dict[str, float]] = None,
+) -> float:
+    """Trough after optional spending changes are applied to recurring flows.
+
+    ``stopped`` and ``reduced`` are keyed by series reference. Only projected
+    recurring occurrences are affected - an already-settled or in-flight dataset
+    row cannot be retroactively stopped.
+    """
+    reduced = reduced or {}
+    by_day: dict[date, float] = {}
+    for flow in forecast.flows:
+        amount = flow.amount
+        if flow.source == "recurring":
+            if flow.reference in stopped:
+                continue
+            if flow.reference in reduced:
+                amount = -reduced[flow.reference]
+        by_day[flow.on] = by_day.get(flow.on, 0.0) + amount
+    for when, amount in payments:
+        if forecast.as_of <= when <= forecast.horizon_end:
+            by_day[when] = by_day.get(when, 0.0) - amount
+
+    balance = forecast.opening_balance
+    trough = balance
+    cursor = forecast.as_of
+    while cursor <= forecast.horizon_end:
+        balance += by_day.get(cursor, 0.0)
+        if balance < trough:
+            trough = balance
+        cursor += timedelta(days=1)
+    return trough
+
+
 def trough_with_payments(forecast: Forecast, payments: list[tuple[date, float]]) -> float:
     """Lowest end-of-day balance once the given outflows are added to the plan.
 

@@ -73,12 +73,15 @@ class Dataset:
     exchange_rates: ExchangeRateTable
     messages_by_user: dict[str, list] = field(default_factory=dict)
     images_by_event: dict[str, list] = field(default_factory=dict)
+    events_by_id: dict[str, FinancialEvent] = field(default_factory=dict)
 
     @classmethod
     def load(cls) -> "Dataset":
         events_by_user: dict[str, list[FinancialEvent]] = {}
+        events_by_id: dict[str, FinancialEvent] = {}
         for event in load_financial_events():
             events_by_user.setdefault(event.user_id, []).append(event)
+            events_by_id[event.event_id] = event
         for events in events_by_user.values():
             events.sort(key=lambda e: (e.event_date, e.event_id))
 
@@ -98,6 +101,7 @@ class Dataset:
             exchange_rates=ExchangeRateTable(load_exchange_rates()),
             messages_by_user=messages_by_user,
             images_by_event=images_by_event,
+            events_by_id=events_by_id,
         )
 
     def state_for(self, user_id: str, as_of: date) -> "UserFinancialState":

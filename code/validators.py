@@ -138,14 +138,12 @@ def validate_prediction(
                 error("partial_payment first payment must fall on request_date")
             if request.desired_completion_date and payments[1][0] > request.desired_completion_date:
                 error("partial_payment completes after desired_completion_date")
-            # Inferred from ONE sample, and probably too strong: the remainder is
-            # smaller than the full amount, so its own earliest safe date is
-            # generally EARLIER than earliest_date_for_full_payment.
-            if payments[1][0] != prediction.earliest_date_for_full_payment:
-                warn(
-                    "partial_payment second payment != earliest_date_for_full_payment "
-                    "(inferred from a single sample)"
-                )
+            # No check that payments[1][0] == earliest_date_for_full_payment: it is
+            # set that way by construction, so the assertion could never fail.
+            # Verified against request_19, where the two dates genuinely differ -
+            # the remainder (10,840) is safe on 2024-09-04 while the full amount is
+            # not safe until 2024-09-15, and truth uses 2024-09-15. The spec's
+            # literal reading is correct; the remainder's own date is not used.
 
     if method == "installments":
         # Validate by identity, not by float equality on a rendered string.

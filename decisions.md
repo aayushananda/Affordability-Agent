@@ -210,3 +210,109 @@ and `affordable_now` implying `earliest == request_date`.
 
 **output.csv is always written**, even with ERROR findings; the process exits non-zero instead.
 One bad row out of 250 must never leave nothing to submit at the deadline.
+
+## Pre-Phase-3 checks
+
+### API smoke test — BLOCKED, no credential
+
+`python3 code/evidence.py` returns `{"ok": false, "stage": "credentials"}`. `ANTHROPIC_API_KEY`,
+`CLAUDE_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are all unset, there is no `.env`, and the `ant` CLI
+is not installed. SDK is installed (anthropic 1.5.0) and the call path is written and verified:
+model pinned to `claude-opus-5`, key read from env only, typed error handling per stage
+(credentials / sdk / auth / quota / network / http / json). **Phase 4 cannot start until a key
+is exported.** Found at hour ~3 rather than hour 13, which was the point of running it early.
+
+### What the spec says about model access — nothing is provided
+
+Exhaustive grep of `problem_statement.md`, `README.md`, `AGENTS.md`, and `dataset/`:
+
+- README:133 "**If you use** API keys or secrets, read them from environment variables."
+- AGENTS.md §6.4 "Read secrets from environment variables only."
+- AGENTS.md:85 "Use environment variables and a `.env` file **when needed**."
+- problem_statement.md:247 the usage report must cover "**model providers and names** … If
+  multiple models are used, include both per-model and overall totals."
+
+No `.env.example`, no `requirements.txt`, no endpoint, no key, no config file anywhere. The
+phrasing is consistently conditional and provider-agnostic: the contest assumes **bring your own
+credential** from whatever provider you choose. `evaluation/usage_report.md` is nonetheless a
+mandatory artifact (§6.5), so model usage is clearly expected.
+
+### Explanation templating — done; the remaining failures are not templating
+
+Conditional diagnostic: of the **13 rows where status AND method AND payment_plan are all
+correct, 4 have a wrong explanation**, and only 2 are template faults:
+
+- `request_04` — the `wait` wording. Truth "Wait until D, then pay X in full. Paying sooner
+  would put the ... minimum at risk."; ours "Pay X in full on D. Paying earlier would take the
+  balance below the ... minimum." **5 of 6 wait samples use our form.**
+- `request_09` — the `affordable_now` wording. Truth "This keeps the EUR 600 minimum available
+  over the next 90 days."; ours "This leaves at least EUR 600 available over the next 90 days."
+  **2 of 3 affordable_now samples use our form.**
+
+Both are single-example variants with no discoverable selector. Not chased, by instruction.
+
+- `request_14` / `request_24` — **the right template with the wrong amount.** Byte-identical
+  wording; only the interpolated `amount_safe_to_pay` differs (759.82 vs 597.74; 18,281.23 vs
+  13,420). Forecaster error leaking into prose. **Not to be fixed by touching templates.**
+
+`decision_explanation` therefore sits low because upstream is wrong, not because templates are.
+
+### Partial payment second date — spec reading confirmed, hypothesis disproved
+
+`request_19`: the remainder (10,840) is safe on **2024-09-04**, the same day; the full amount is
+not safe until **2024-09-15**; truth's plan is `2024-09-04:28820|2024-09-15:10840` with
+`earliest_date_for_full_payment` = **2024-09-15**. Truth uses the **full-amount** date, not the
+remainder's own earlier date. Construction unchanged; the tautological WARN was deleted rather
+than left as dead code.
+
+## Phase 3 — spending-change search
+
+- **Three independent gates, all required**: the series is a recurring debit; its category is
+  not in `expense_categories_to_protect`; the category appears in the willing-to-stop /
+  willing-to-reduce list AND the event's own `flexibility` permits that action. A `reduce_to`
+  additionally needs `minimum_allowed_amount`, which is the target exactly.
+- **Render order and selection preference are different questions**, and conflating them was a
+  real bug. `SpendingChange.sort_key` renders stop before reduce_to (matches request_21's
+  `stop:event_1815|reduce_to:event_1816:23.50`); `selection_key` prefers reduce_to when choosing
+  *between* competing sets.
+- **A full-payment candidate is now built unconditionally** when the user accepts it, so
+  spending changes have something to rescue. Previously it was only constructed when already
+  safe, which meant changes could never turn a "not affordable" row into
+  affordable_with_plan/full_payment.
+- **`amount_safe_to_pay` is computed from the unchanged forecast**, per problem_statement.md
+  line 182 ("before optional spending changes"). Confirmed against request_06: truth's safe is
+  603.30 while the recommended plan pays the full 620.40 after stopping a subscription.
+
+### UNVALIDATED: the change-set selection tie-break
+
+Implemented: minimise the **total amount** of change across the window
+(`change_set_cost`), then fewer changes, then reduce-before-stop, then lower event id.
+Rationale is first-principles — least disruption absorbed by the user.
+
+**This is not validated, and I could not validate it.** Two candidate rules were tried
+(fewest-changes-then-id, and minimise-total-amount); each scored 1/3 on an isolation test that
+forces the trigger by raising `minimum_balance` by truth's implied deficit. That test is **not a
+valid instrument**: spending savings accrue on specific dates relative to the trough, and our
+trough date differs from truth's, so a change set that is sufficient in our forecast is not
+necessarily sufficient in truth's. Only `request_06` (single permitted change, no choice to make)
+matches under either rule.
+
+Conclusion: the tie-break cannot be settled until the forecaster agrees with truth on the trough.
+Revisit after Phase 4. Do not read the 1/3 as evidence for or against either rule.
+
+### Phase 3 impact across the 250
+
+| status / method | before | after |
+|---|---|---|
+| affordable_now / full_payment | 75 | 75 |
+| not_affordable / not_recommended | 67 | **60** |
+| affordable_with_plan / installments | 50 | **57** |
+| affordable_later / wait | 49 | 48 |
+| affordable_with_plan / partial_payment | 9 | 9 |
+| affordable_with_plan / full_payment | 0 | **1** |
+
+Only **8 of 250** rows carry a spending change, and only **1** lands in
+affordable_with_plan/full_payment against ~12% (≈30 rows) in the samples. The machinery is not
+the limit — the trigger is. Most rows already look safe without changes because the forecaster
+is optimistic about the trough, so no change is ever required. This is the same root cause as
+the amount misses and it is expected to move once Phase 4 lands.

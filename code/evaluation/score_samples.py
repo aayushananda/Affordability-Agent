@@ -62,6 +62,7 @@ def agent_predictions(dataset: Dataset, samples: list[SolvedSample]) -> dict[str
             profile=dataset.profiles[sample.user_id],
             forecast=forecast,
             options=dataset.payment_options.get(sample.request_id, []),
+            events_by_id=dataset.events_by_id,
         )
     return out
 

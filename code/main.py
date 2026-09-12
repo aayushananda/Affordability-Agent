@@ -50,6 +50,7 @@ def run_all(dataset: Dataset, requests) -> tuple[list[Prediction], list]:
             profile=dataset.profiles[request.user_id],
             forecast=forecast,
             options=options,
+            events_by_id=dataset.events_by_id,
         )
         predictions.append(prediction)
         findings.extend(validate_prediction(prediction, request, options))

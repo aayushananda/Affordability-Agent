@@ -12,9 +12,15 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from itertools import combinations
 from typing import Optional
 
-from forecast import Forecast, earliest_full_payment_date, trough_with_payments
+from forecast import (
+    Forecast,
+    earliest_full_payment_date,
+    trough_with_adjustments,
+    trough_with_payments,
+)
 from loaders import FinancialEvent, FinancialProfile, PaymentOption, Request
 
 AFFORDABILITY_STATUSES = (
@@ -88,6 +94,33 @@ class SpendingChange:
     action: str                       # "stop" | "reduce_to"
     event: FinancialEvent
     new_amount: Optional[float] = None
+    series_reference: str = ""        # links the change to projected recurring flows
+
+    @property
+    def _event_number(self) -> int:
+        digits = re.findall(r"\d+", self.event.event_id)
+        return int(digits[-1]) if digits else 0
+
+    @property
+    def sort_key(self) -> tuple:
+        """RENDER order inside one change set: stop first, then reduce_to.
+
+        Matches request_21's column `stop:event_1815|reduce_to:event_1816:23.50`.
+        """
+        return (self.action == "reduce_to", self._event_number)
+
+    @property
+    def selection_key(self) -> tuple:
+        """PREFERENCE between competing change sets: reduce_to before stop.
+
+        The opposite of render order, and the two are genuinely different
+        questions. request_11 has both a permitted stop (cloud_storage) and a
+        permitted reduce (dining) available, either of which closes the gap, and
+        truth chooses `reduce_to:event_989` - keeping the service at a lower
+        amount rather than cancelling it outright. INFERRED from n=1; the spec
+        says nothing about stop-versus-reduce preference.
+        """
+        return (self.action == "stop", self._event_number)
 
     def render(self) -> str:
         """spending_changes_needed column format."""
@@ -299,6 +332,123 @@ def option_order(option: Optional[PaymentOption]) -> tuple:
     return (int(digits[-1]) if digits else 0, option.payment_option_id)
 
 
+# --------------------------------------------------------------------------
+# spending-change search
+# --------------------------------------------------------------------------
+
+MAX_SPENDING_CHANGES = 3
+
+
+def available_spending_changes(
+    forecast, profile: FinancialProfile, events_by_id: dict[str, FinancialEvent]
+) -> list[SpendingChange]:
+    """Changes the user has actually permitted, on projected recurring expenses.
+
+    Three independent gates, all required:
+      - the series is a recurring *expense* (debit)
+      - its category is not in expense_categories_to_protect
+      - the category appears in the willing-to-stop / willing-to-reduce list AND
+        the event's own flexibility allows that action
+
+    A `reduce_to` also needs `minimum_allowed_amount`, which is the target value
+    exactly (confirmed on request_11 and request_21).
+    """
+    out: list[SpendingChange] = []
+    for series in forecast.detection.series:
+        if series.key.direction != "debit":
+            continue
+        category = series.key.category
+        if category in profile.expense_categories_to_protect:
+            continue
+        event = events_by_id.get(series.representative_event_id)
+        if event is None:
+            continue
+        reference = str(series.key)
+        if category in profile.expense_categories_user_is_willing_to_stop and event.is_stoppable:
+            out.append(SpendingChange("stop", event, None, reference))
+        if (
+            category in profile.expense_categories_user_is_willing_to_reduce
+            and event.is_reducible
+            and event.minimum_allowed_amount is not None
+            and event.minimum_allowed_amount < series.amount
+        ):
+            out.append(
+                SpendingChange("reduce_to", event, event.minimum_allowed_amount, reference)
+            )
+    return out
+
+
+def _partition(changes: tuple[SpendingChange, ...]) -> tuple[frozenset[str], dict[str, float]]:
+    stopped = frozenset(c.series_reference for c in changes if c.action == "stop")
+    reduced = {c.series_reference: c.new_amount for c in changes if c.action == "reduce_to"}
+    return stopped, {k: v for k, v in reduced.items() if k not in stopped}
+
+
+def change_set_cost(forecast, changes: tuple[SpendingChange, ...]) -> float:
+    """Total outflow removed across the forecast window by this change set.
+
+    This is the disruption the user actually absorbs: cash they stop spending on
+    things they wanted, summed over every projected occurrence in the window.
+    """
+    stopped, reduced = _partition(changes)
+    total = 0.0
+    for flow in forecast.flows:
+        if flow.source != "recurring":
+            continue
+        if flow.reference in stopped:
+            total += -flow.amount                                   # debits are negative
+        elif flow.reference in reduced:
+            total += max(0.0, -flow.amount - reduced[flow.reference])
+    return total
+
+
+def least_disruptive_change_set(
+    forecast,
+    payments: list[tuple[date, float]],
+    options: list[SpendingChange],
+) -> Optional[list[SpendingChange]]:
+    """Permitted changes that make the schedule safe with the least disruption.
+
+    Selection minimises the TOTAL AMOUNT of change, not the number of changes.
+    Derived from all three published samples that carry changes:
+
+      request_21  deficit 31.05. A single `shopping` reduce saves 76.78 and would
+                  suffice, but truth chooses stop cloud_storage (11.00) + reduce
+                  streaming (23.50) = 34.50, the smallest sufficient total - two
+                  changes in preference to one larger one.
+      request_11  the cheapest sufficient single change is the dining reduce, and
+                  truth picks exactly that over the larger entertainment reduce.
+      request_06  only one permitted change exists; trivially consistent.
+
+    Ties break toward fewer changes, then reduce_to before stop, then lower event id.
+    """
+    if not options:
+        return None
+    best: Optional[tuple] = None
+    for size in range(1, MAX_SPENDING_CHANGES + 1):
+        for combination in combinations(options, size):
+            # One action per event: stop and reduce_to must target different events.
+            event_ids = [c.event.event_id for c in combination]
+            if len(set(event_ids)) != len(event_ids):
+                continue
+            stopped, reduced = _partition(combination)
+            if trough_with_adjustments(forecast, payments, stopped, reduced) < (
+                forecast.minimum_balance - 1e-6
+            ):
+                continue
+            ordered = sorted(combination, key=lambda c: c.selection_key)
+            key = (
+                round(change_set_cost(forecast, combination), 2),
+                len(combination),
+                tuple(c.selection_key for c in ordered),
+            )
+            if best is None or key < best[0]:
+                best = (key, combination)
+    if best is None:
+        return None
+    return sorted(best[1], key=lambda c: c.sort_key)
+
+
 def rank_key(candidate: CandidatePlan, request: Request) -> tuple:
     """The six-level ladder from problem_statement.md, lowest tuple wins.
 
@@ -400,7 +550,10 @@ def plan_request(
     profile: FinancialProfile,
     forecast: Forecast,
     options: list[PaymentOption],
+    events_by_id: Optional[dict[str, FinancialEvent]] = None,
 ) -> Prediction:
+    # amount_safe_to_pay is defined *before* optional spending changes
+    # (problem_statement.md line 182), so it is computed from the unchanged forecast.
     amount_safe_to_pay = round(max(0.0, min(request.requested_amount, forecast.headroom)), 2)
     earliest_full = earliest_full_payment_date(forecast, request.requested_amount)
 
@@ -408,11 +561,33 @@ def plan_request(
         request, profile, options, amount_safe_to_pay, earliest_full
     )
 
-    safe = [
-        candidate
-        for candidate in candidates
-        if trough_with_payments(forecast, candidate.payments) >= forecast.minimum_balance - 1e-6
-    ]
+    # A full payment today is only built when it is already safe, so add an
+    # unconditional full-payment candidate that spending changes can rescue.
+    if "full_payment" in set(profile.payment_methods_user_will_consider) and not any(
+        c.method == "full_payment" for c in candidates
+    ):
+        candidates.append(
+            CandidatePlan(
+                method="full_payment",
+                payments=[(request.request_date, request.requested_amount)],
+                total_paid=request.requested_amount,
+            )
+        )
+
+    change_options = (
+        available_spending_changes(forecast, profile, events_by_id) if events_by_id else []
+    )
+
+    safe: list[CandidatePlan] = []
+    for candidate in candidates:
+        if trough_with_payments(forecast, candidate.payments) >= forecast.minimum_balance - 1e-6:
+            safe.append(candidate)
+            continue
+        rescue = least_disruptive_change_set(forecast, candidate.payments, change_options)
+        if rescue:
+            candidate.spending_changes = rescue
+            safe.append(candidate)
+
     safe.sort(key=lambda c: rank_key(c, request))
     chosen = safe[0] if safe else None
 
