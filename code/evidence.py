@@ -459,9 +459,17 @@ class EvidenceCache:
         self.hits += 1
         return value
 
+    # Extraction of the full dataset takes ~54 minutes under the provider's
+    # 8000 tokens-per-minute ceiling, which is longer than any single run is
+    # guaranteed to survive. Autosaving means a killed run keeps its progress and
+    # the next run resumes, instead of discarding an hour of calls.
+    AUTOSAVE_EVERY = 5
+
     def put(self, item_id: str, model: str, payload: dict) -> None:
         self._data[self.key(item_id, model)] = payload
         self.misses += 1
+        if self.misses % self.AUTOSAVE_EVERY == 0:
+            self.save()
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -514,10 +522,54 @@ class UsageTracker:
         return sum(e["completion_tokens"] for e in self.per_model.values())
 
 
+USAGE_LEDGER_PATH = REPO_ROOT / "code" / "evaluation" / "usage_ledger.json"
+
+
+def update_usage_ledger(usage: UsageTracker) -> dict:
+    """Accumulate live API usage across runs.
+
+    The run that actually writes output.csv is cache-only and makes zero calls, so a
+    report generated from that run alone would show zero tokens and understate the
+    real cost of producing the predictions. The ledger records the cumulative cost of
+    every live extraction that populated the committed cache, which is what the
+    submission is actually asking for.
+    """
+    ledger = {"runs": 0, "calls": 0, "per_model": {}}
+    if USAGE_LEDGER_PATH.exists():
+        try:
+            ledger = json.loads(USAGE_LEDGER_PATH.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            pass
+
+    if usage.calls:
+        ledger["runs"] = ledger.get("runs", 0) + 1
+        ledger["calls"] = ledger.get("calls", 0) + usage.calls
+        for model, entry in usage.per_model.items():
+            acc = ledger.setdefault("per_model", {}).setdefault(
+                model, {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
+            )
+            acc["calls"] += entry["calls"]
+            acc["prompt_tokens"] += entry["prompt_tokens"]
+            acc["completion_tokens"] += entry["completion_tokens"]
+        USAGE_LEDGER_PATH.parent.mkdir(parents=True, exist_ok=True)
+        USAGE_LEDGER_PATH.write_text(
+            json.dumps(ledger, indent=2, sort_keys=True), encoding="utf-8"
+        )
+    return ledger
+
+
 def write_usage_report(
     usage: UsageTracker, cache: EvidenceCache, scope: str, request_count: int
 ) -> None:
     """Mandatory submission artifact (problem_statement.md section on token usage)."""
+    ledger = update_usage_ledger(usage)
+    # Report cumulative live usage, not just this invocation.
+    cumulative = UsageTracker()
+    cumulative.per_model = {k: dict(v) for k, v in ledger.get("per_model", {}).items()}
+    cumulative.calls = ledger.get("calls", 0)
+    cumulative.cache_hits = usage.cache_hits
+    usage = cumulative
+
     total_prompt = usage.total_prompt_tokens
     total_completion = usage.total_completion_tokens
     total_tokens = total_prompt + total_completion
@@ -565,6 +617,10 @@ def write_usage_report(
         "",
         "## Notes",
         "",
+        f"- Figures are **cumulative across all live extraction runs** that populated the "
+        f"committed cache ({ledger.get('runs', 0)} run(s)). The run that writes `output.csv` is "
+        f"cache-only and makes zero API calls, so reporting that run alone would understate the "
+        f"true cost of producing the predictions.",
         f"- Extraction runs only where evidence exists, never once per request.",
         f"- Results are cached on `(message_id, prompt_version, model)` in "
         f"`code/evaluation/evidence_cache.json` ({len(cache)} entries), which is "
@@ -608,6 +664,24 @@ def resolve_api_key() -> Optional[str]:
     return None
 
 
+def _parse_duration(raw: Optional[str]) -> Optional[float]:
+    """Parse a provider duration header: '840ms', '7.5s', '1h59m31.2s', '12'."""
+    if not raw:
+        return None
+    text = raw.strip()
+    try:
+        return float(text)                       # bare seconds, e.g. retry-after: 12
+    except ValueError:
+        pass
+    total = 0.0
+    matched = False
+    for value, unit in re.findall(r"([\d.]+)\s*(ms|h|m|s)", text):
+        matched = True
+        seconds = float(value)
+        total += {"ms": seconds / 1000.0, "s": seconds, "m": seconds * 60, "h": seconds * 3600}[unit]
+    return total if matched else None
+
+
 @dataclass
 class CompletionResult:
     """Separates "the model said nothing" from "the call never succeeded".
@@ -629,7 +703,9 @@ class GroqClient:
 
     TOKENS_PER_MINUTE = 8000
     SAFETY_FRACTION = 0.80       # stay clear of the ceiling
-    ESTIMATED_TOKENS_PER_CALL = 2200
+    # Prompt (~1400) plus the reserved completion cap, which the provider charges
+    # against the budget whether or not it is used.
+    ESTIMATED_TOKENS_PER_CALL = 1900
 
     def __init__(self, api_key: str, usage: UsageTracker):
         self._api_key = api_key
@@ -695,12 +771,15 @@ class GroqClient:
                 detail = exc.read(400).decode("utf-8", "replace")
                 last_error = f"HTTP {exc.code}: {detail[:180]}"
                 if exc.code == 429:
-                    # Honour the provider's own backoff hint when present.
-                    retry_after = exc.headers.get("retry-after")
-                    wait = float(retry_after) if retry_after else 20.0 * (attempt + 1)
+                    # Use the provider's own reset clock rather than a blind sleep.
+                    # The throttle window is per-process, so a fresh run always
+                    # assumes an empty window and overshoots one that an earlier run
+                    # filled; x-ratelimit-reset-tokens says exactly how long to wait.
+                    wait = _parse_duration(exc.headers.get("retry-after")) or \
+                        _parse_duration(exc.headers.get("x-ratelimit-reset-tokens")) or \
+                        min(20.0 * (attempt + 1), 70.0)
                     wait = min(wait + 1.0, 70.0)
-                    print(f"    [api] 429 rate limited; waiting {wait:.1f}s "
-                          f"(attempt {attempt + 1}/5)")
+                    print(f"    [api] 429; reset in {wait:.1f}s (attempt {attempt + 1}/5)")
                     time.sleep(wait)
                     self._window.clear()
                     continue
@@ -815,7 +894,10 @@ def extract_message_deltas(
         build_message_extraction_prompt(
             message.message_text, message.source_type, message.sent_at, candidates
         ),
-        max_tokens=1024,
+        # Groq counts max_completion_tokens against the 8000/min budget up front, so
+        # an oversized reservation directly reduces throughput. Observed completions
+        # run 200-400 tokens; 512 leaves headroom without wasting budget.
+        max_tokens=512,
     )
     if not result.ok:
         # A failed call is NOT an empty extraction. Caching it would bake a false

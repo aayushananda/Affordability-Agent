@@ -1,0 +1,11 @@
+{
+  "calls": 17,
+  "per_model": {
+    "openai/gpt-oss-120b": {
+      "calls": 17,
+      "completion_tokens": 5168,
+      "prompt_tokens": 20546
+    }
+  },
+  "runs": 1
+}

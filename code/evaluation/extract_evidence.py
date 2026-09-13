@@ -41,6 +41,13 @@ def main() -> None:
     parser.add_argument("--scope", choices=("samples", "all"), default="samples")
     parser.add_argument("--cache-only", action="store_true", help="never call the API")
     parser.add_argument("--quiet", action="store_true", help="totals only")
+    parser.add_argument(
+        "--max-calls",
+        type=int,
+        default=0,
+        help="stop after this many live calls and exit cleanly (0 = no limit). "
+             "Lets a long extraction run in bounded chunks that each survive to save.",
+    )
     args = parser.parse_args()
 
     dataset = Dataset.load()
@@ -66,7 +73,10 @@ def main() -> None:
     total_rejected = 0
     injections = 0
 
+    budget_spent = False
     for request in requests:
+        if budget_spent:
+            break
         messages = messages_for_request(dataset, request)
         if not messages:
             continue                                  # skip the layer entirely
@@ -74,6 +84,10 @@ def main() -> None:
         events_for_user = dataset.events_by_user.get(request.user_id, [])
 
         for message in messages:
+            if args.max_calls and usage.calls >= args.max_calls:
+                print(f"\n[budget] reached --max-calls {args.max_calls}; stopping cleanly")
+                budget_spent = True
+                break
             raw, from_cache = extract_message_deltas(
                 message, events_for_user, client, cache, usage
             )
