@@ -733,3 +733,55 @@ counter) and the cache-only run that writes `output.csv` makes zero calls. The c
 explicitly labelled a **lower bound**: a published rate was available for `gpt-oss-120b` but not
 for `gpt-oss-20b`, which contributed 68 of the 87 calls, and inventing a rate would have been
 worse than admitting the gap.
+
+## Check 1 — the partial-read pattern is systematic, and the bias is stateable
+
+Of the 87 cached extractions, **28 messages state both an amount and an ISO date**, and every one
+produced a delta carrying at most one of them. Categorised:
+
+| Pattern | Messages | Scored rows | Direction |
+|---|---|---|---|
+| **A.** Invoice / pending income -> `[]` | 9 | 9 | **Correct.** "Only invoices marked as confirmed should be included" is a *do-not-count* message, and the deterministic rules already ignore pending credits. |
+| **B.** Real salary fact, no delta at all | 8 | 6 | **Neutral.** The detected series is retained unchanged; a correction is missed, but nothing wrong is introduced. |
+| **C.** Date captured, amount dropped | 3 | 3 | **Pessimistic.** `delay` moves income later without adopting the stated (usually higher) amount. |
+| **D.** Amount captured, start-date dropped | 8 | 7 | **Optimistic.** A stated *increase* ("salary has increased to USD 2988. The change applies from 2026-07-15") is applied to every projected occurrence instead of only from that date. |
+
+**16 of 250 scored rows carry a genuinely partial read: 7 optimistic, 3 pessimistic, 6 neutral.**
+Net lean is mildly optimistic, in the same direction as - and compounding - the variable-spend
+sizing bias already recorded.
+
+Not fixed: correcting pattern D needs `amend_next_occurrence` to carry an effective-from date,
+which is a schema and prompt change, and a `PROMPT_VERSION` bump would invalidate all 87 cached
+entries that the daily quota no longer allows re-extracting. Stated as a known bias instead.
+
+## Submission packaging — verified by doing, not by listing
+
+One submission slot, so the zip is the entire submission and carries `output.csv` at its top
+level rather than relying on a separate upload.
+
+**A real structural gap was found on the final spec re-read.** problem_statement.md line 244 and
+AGENTS.md section 6.5 both name the required token file at exactly `evaluation/usage_report.md`,
+relative to the zip root - which presumes the archive was made from *inside* `code/`. This
+package keeps `code/` as a directory so the documented run commands work verbatim, which had put
+the file at `code/evaluation/usage_report.md`, one level too deep for anything looking at the
+literal path. The report is now **mirrored at both paths**. With one shot, satisfying both
+readings beats betting on one.
+
+`dataset/` is deliberately excluded, per the submission rules ("Exclude virtualenvs,
+node_modules, build artifacts, the data/ corpus, and the dataset/ folder"). README section 1
+shows a judge exactly where to drop it.
+
+### Verification performed in a clean directory outside the repo
+
+1. Unzipped into an empty temp dir.
+2. Copied `dataset/` in, following README section 1 as written.
+3. Ran `python3 code/main.py` with `GROQ_API_KEY`, `Groq` and `ANTHROPIC_API_KEY` unset and no
+   network use -> regenerated `output.csv` **byte-identical** to both the bundled copy and the
+   committed one.
+4. Ran `python3 code/test_guardrails.py` from inside the unzipped copy -> **42/42**.
+5. Credential scan over the extracted archive -> clean; no `.env`, `__pycache__`, `.git` or
+   `dataset/`; `log.txt` contains no key-shaped strings.
+
+`package_submission.sh` now enforces this: it fails the build if a credential-shaped string
+appears, if a forbidden path is present, if any required file is missing, or if `output.csv` does
+not hold exactly 250 rows.

@@ -1,0 +1,16 @@
+# Buy or Wait? — runtime dependencies
+#
+# NONE. The entire pipeline runs on the Python 3.9+ standard library.
+#
+# Verified by static import scan across every module in code/: the only
+# non-local imports are argparse, calendar, collections, csv, dataclasses,
+# datetime, itertools, json, os, pathlib, re, statistics, sys, time, typing
+# and urllib — all stdlib.
+#
+# The evidence layer talks to the Groq OpenAI-compatible HTTP endpoint through
+# urllib.request rather than a vendor SDK, specifically so that reproducing
+# output.csv needs no installation and no network at all.
+#
+#   python3 code/main.py          # writes output.csv, no deps, no key, no network
+#
+# Nothing below this line is required to reproduce the submission.
