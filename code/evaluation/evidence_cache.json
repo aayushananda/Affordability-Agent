@@ -304,5 +304,46 @@
     ],
     "model": "openai/gpt-oss-20b",
     "prompt_tokens": 1216
+  },
+  "message_61|v2": {
+    "completion_tokens": 362,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1200
+  },
+  "message_64|v2": {
+    "completion_tokens": 347,
+    "deltas": [
+      {
+        "event_id": "event_7941",
+        "type": "confirm"
+      }
+    ],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1191
+  },
+  "message_67|v2": {
+    "completion_tokens": 138,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1215
+  },
+  "message_68|v2": {
+    "completion_tokens": 355,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1213
+  },
+  "message_70|v2": {
+    "completion_tokens": 311,
+    "deltas": [
+      {
+        "event_id": "event_8613",
+        "new_amount": 49280,
+        "type": "amend_amount"
+      }
+    ],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1220
   }
 }

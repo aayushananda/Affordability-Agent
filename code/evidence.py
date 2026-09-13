@@ -56,8 +56,14 @@ TEXT_MODEL_FALLBACKS = (
     "qwen/qwen3.6-27b",
 )
 
-# Just above the observed maximum completion length across cached extractions.
-MAX_COMPLETION_TOKENS = 400
+# Sized from measurement, and the first attempt was wrong in an instructive way.
+# A 400-token cap looked safe against an observed max of 392 - but that max was
+# survivor bias: calls needing more than the cap truncate, fail JSON validation,
+# and are never cached, so they never appear in the statistics. The real
+# truncation rate at cap=400 was 46%, and because a truncated call still spends
+# its whole reservation while returning nothing, the effective cost per successful
+# extraction was 1.87x. A larger reservation is therefore CHEAPER, not dearer.
+MAX_COMPLETION_TOKENS = 700
 
 # Groq's edge rejects the default Python-urllib User-Agent with Cloudflare 1010,
 # with or without credentials. A conventional client UA is required.
