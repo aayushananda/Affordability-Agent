@@ -107,7 +107,9 @@ class Dataset:
     def state_for(self, user_id: str, as_of: date, evidence=None) -> "UserFinancialState":
         events = self.events_by_user.get(user_id, [])
         if evidence is not None:
-            events = apply_evidence_to_events(events, evidence)
+            events = apply_evidence_to_events(
+                events, evidence, self.profiles[user_id].home_currency
+            )
         return UserFinancialState(
             profile=self.profiles[user_id],
             events=events,
@@ -116,7 +118,9 @@ class Dataset:
         )
 
 
-def apply_evidence_to_events(events: list[FinancialEvent], evidence) -> list[FinancialEvent]:
+def apply_evidence_to_events(
+    events: list[FinancialEvent], evidence, home_currency: str = ""
+) -> list[FinancialEvent]:
     """Rewrite event rows according to validated evidence deltas.
 
     Applied here rather than inside the forecast so recurrence detection sees the
@@ -132,12 +136,19 @@ def apply_evidence_to_events(events: list[FinancialEvent], evidence) -> list[Fin
             continue
 
         amount = event.amount
+        currency = event.currency
         if event.event_id in evidence.amendments:
             amount = evidence.amendments[event.event_id]
         elif event.amount is None:
             amount = evidence.amount_resolutions.get(
                 event.event_id, evidence.blank_amount_fallbacks.get(event.event_id)
             )
+            if amount is not None and event.event_id in evidence.blank_amount_fallbacks:
+                # The fallback is a median of the user's own history and is therefore
+                # already in HOME currency. Marking the filled row home-currency stops
+                # home_amount() converting it a second time - the defect that turned a
+                # 2,169 INR estimate into 180,817 on a USD-denominated blank row.
+                currency = home_currency
 
         event_date = event.event_date
         settlement_date = event.settlement_date
@@ -145,12 +156,13 @@ def apply_evidence_to_events(events: list[FinancialEvent], evidence) -> list[Fin
             event_date = evidence.delays[event.event_id]
             settlement_date = evidence.delays[event.event_id]
 
-        if (amount, event_date, settlement_date) != (
-            event.amount, event.event_date, event.settlement_date
+        if (amount, currency, event_date, settlement_date) != (
+            event.amount, event.currency, event.event_date, event.settlement_date
         ):
             event = replace(
                 event,
                 amount=amount,
+                currency=currency,
                 event_date=event_date,
                 settlement_date=settlement_date,
             )

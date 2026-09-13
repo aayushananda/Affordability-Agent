@@ -584,11 +584,54 @@ def update_usage_ledger(usage: UsageTracker) -> dict:
     return ledger
 
 
+def ledger_from_cache(cache: EvidenceCache) -> dict:
+    """Reconstruct usage totals from the committed cache entries themselves.
+
+    More trustworthy than an in-process counter: a long extraction can be killed
+    before it writes its ledger (autosave preserves the cache but not the tally),
+    and the cache records the model and token counts for every entry it holds. So
+    the report is derived from the artifact that actually ships.
+    """
+    per_model: dict[str, dict] = {}
+    counted = 0
+    for entry in cache._data.values():
+        model = entry.get("model")
+        if not model or "completion_tokens" not in entry:
+            continue
+        acc = per_model.setdefault(
+            model, {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
+        )
+        acc["calls"] += 1
+        acc["prompt_tokens"] += int(entry.get("prompt_tokens", 0))
+        acc["completion_tokens"] += int(entry.get("completion_tokens", 0))
+        counted += 1
+    return {"runs": 0, "calls": counted, "per_model": per_model}
+
+
 def write_usage_report(
     usage: UsageTracker, cache: EvidenceCache, scope: str, request_count: int
 ) -> None:
     """Mandatory submission artifact (problem_statement.md section on token usage)."""
-    ledger = update_usage_ledger(usage)
+    update_usage_ledger(usage)
+    ledger = ledger_from_cache(cache)
+    # Entries cached before per-entry token accounting existed are folded in from
+    # the persisted ledger so no measured cost is dropped from the report.
+    if USAGE_LEDGER_PATH.exists():
+        try:
+            stored = json.loads(USAGE_LEDGER_PATH.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            stored = {}
+        untracked = len(cache) - ledger["calls"]
+        if untracked > 0:
+            for model, entry in stored.get("per_model", {}).items():
+                if entry["calls"] <= untracked:
+                    acc = ledger["per_model"].setdefault(
+                        model, {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
+                    )
+                    acc["calls"] += entry["calls"]
+                    acc["prompt_tokens"] += entry["prompt_tokens"]
+                    acc["completion_tokens"] += entry["completion_tokens"]
+                    ledger["calls"] += entry["calls"]
     # Report cumulative live usage, not just this invocation.
     cumulative = UsageTracker()
     cumulative.per_model = {k: dict(v) for k, v in ledger.get("per_model", {}).items()}
@@ -623,7 +666,7 @@ def write_usage_report(
         f"| Output (completion) tokens | {total_completion:,} |",
         f"| Total tokens | {total_tokens:,} |",
         f"| Average tokens per request | {total_tokens / max(request_count, 1):,.1f} |",
-        f"| Estimated total cost | ${total_cost:.4f} |",
+        f"| Estimated total cost (lower bound) | ${total_cost:.4f} |",
         f"| Estimated cost per request | ${total_cost / max(request_count, 1):.6f} |",
         "",
         "## Per model",
@@ -631,10 +674,16 @@ def write_usage_report(
         "| Model | Calls | Input tokens | Output tokens | Est. cost |",
         "|---|---|---|---|---|",
     ]
+    unpriced = []
     for model, entry in sorted(usage.per_model.items()):
+        if model in PRICING_USD_PER_MTOK:
+            cost = f"${usage.cost_usd(model):.4f}"
+        else:
+            cost = "not priced"
+            unpriced.append(model)
         lines.append(
             f"| `{model}` | {entry['calls']} | {entry['prompt_tokens']:,} | "
-            f"{entry['completion_tokens']:,} | ${usage.cost_usd(model):.4f} |"
+            f"{entry['completion_tokens']:,} | {cost} |"
         )
     if not usage.per_model:
         lines.append("| _(no live calls - served entirely from cache)_ | 0 | 0 | 0 | $0.0000 |")
@@ -643,16 +692,20 @@ def write_usage_report(
         "",
         "## Notes",
         "",
-        f"- Figures are **cumulative across all live extraction runs** that populated the "
-        f"committed cache ({ledger.get('runs', 0)} run(s)). The run that writes `output.csv` is "
-        f"cache-only and makes zero API calls, so reporting that run alone would understate the "
-        f"true cost of producing the predictions.",
+        f"- Token counts are **reconstructed from the committed cache**, which records the "
+        f"model and exact token usage of every entry it holds. This is deliberate: the run that "
+        f"writes `output.csv` is cache-only and makes zero API calls, so reporting that run "
+        f"alone would show zero cost, and a long extraction can be interrupted before it writes "
+        f"an in-process tally. Deriving the figures from the shipped artifact avoids both.",
         f"- Extraction runs only where evidence exists, never once per request.",
-        f"- Results are cached on `(message_id, prompt_version, model)` in "
+        f"- Results are cached on `(message_id, prompt_version)`, with the answering model "
+        f"recorded inside each entry, in "
         f"`code/evaluation/evidence_cache.json` ({len(cache)} entries), which is "
         f"committed so the pipeline reproduces `output.csv` with no API key.",
-        "- Pricing is taken from the provider's published per-million-token rates and is "
-        "used only to estimate cost; it never influences any decision.",
+        "- **Token counts are exact; the cost column is partial.** A published per-million-token "
+        "rate was available only for the models shown with a figure. Models marked \"not priced\" "
+        "contributed real tokens whose cost is therefore NOT in the total, so the estimate is a "
+        "lower bound rather than a complete figure. Rates never influence any agent decision.",
         "- No API keys or credentials appear in this report or anywhere in the repository.",
     ]
     USAGE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -979,6 +1032,14 @@ def deterministic_blank_amount(events_for_user: list, event) -> Optional[float]:
 
     Used when no image is available or the vision path returns nothing. Logged as
     a fallback so it is never mistaken for an extracted value.
+
+    The returned value is expressed in the HOME currency, and the caller marks the
+    filled event as home-currency so it is not converted a second time. That
+    double conversion was a real defect: user_78's blank transport row is
+    denominated in USD while all 35 of its same-category settled rows are INR, so
+    an INR median assigned as a raw USD amount was multiplied by the USD->INR rate
+    and became 180,816 instead of 2,169 - enough on its own to drive that user's
+    90-day trough to -3,023,997.
     """
     return _historical_reference_amount(events_for_user, event.category)
 

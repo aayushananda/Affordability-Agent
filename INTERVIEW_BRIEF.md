@@ -92,6 +92,48 @@ pass/fail flag to normalise by the truth value and re-reported which samples fli
 
 ---
 
+## 5b. The four strongest stories — say these in your own words
+
+**(i) I sized a token cap from biased data, and caught it by measuring.**
+The provider charges the *reserved* `max_completion_tokens` against both the per-minute and
+per-day budgets, so a tighter cap buys more extraction. I measured the observed maximum
+completion across cached extractions — 392 — and set the cap to 400. Truncation then ran at
+**46%**. The error: **you cannot size a cap from the distribution of calls that survived the
+cap.** Calls needing more than 400 truncated, failed JSON validation, and were never cached, so
+they could never appear in the statistic I sized against. And because a truncated call spends its
+whole reservation and returns nothing, the effective cost per success was **1.87x** — my
+"efficiency" change made extraction nearly twice as expensive. Raised to 700; the max observed
+afterwards was **682**, which would have been invisible forever at the old cap.
+*Lesson: a statistic computed only over survivors cannot tell you where the cutoff should be.*
+
+**(ii) A near-miss that would have silently committed "no evidence" forever.**
+The free tier allows 8,000 tokens/minute. My first extraction run took 10 HTTP 429s out of 17
+messages — and cached each failure as `{"deltas": []}`. The cache is **committed to the repo**
+and read on every subsequent run, so those false negatives would have become permanent: the
+pipeline would forever believe those messages contained nothing, including `request_08`, a known
+evidence case. Fixed with `CompletionResult(parsed, ok, error)` so "the model returned nothing"
+and "the call never succeeded" are **different states in the type system**, and only successes
+are cached. *Lesson: a cache is a commitment — never let a failure look like a result.*
+
+**(iii) An over-eager guardrail is silent data loss, not safety.**
+My injection filter matched a list of protected field names, including the bare word `balance`.
+It flagged a perfectly legitimate service message — *"the balance isn't withdrawable until the
+payout shows as completed"* — which is **exactly the evidence the layer exists to capture**. A
+false positive here doesn't fail loudly; it quietly discards real information and the forecast
+just goes on being wrong. Fixed by splitting `INJECTION_FIELD_NAMES` (specific field names,
+scanned in message text) from `PROTECTED_PROFILE_FIELDS` (scanned in delta values). *Lesson: for
+a filter, measure the false-positive cost, not just the catch rate.*
+
+**(iv) Verifying my own output caught a bug the tests could not.**
+When evidence first changed scored rows, I inspected all of them by hand rather than counting
+them. One row's transport expense had jumped **2,099 -> 180,817** (86x) with **no message at
+all**. Cause: my deterministic blank-amount fallback computes a median of the user's history —
+which is in **home currency** — and assigned it as the raw amount on a row denominated in **USD**,
+so `home_amount()` converted it a second time at the USD->INR rate. It drove that user's 90-day
+trough to **-3,023,997** and forced `not_affordable`. Every validator passed, every unit test
+passed, because the value was *structurally* valid. *Lesson: schema validation cannot catch a
+unit error; only looking at the number can.*
+
 ## 6. Judgment calls I can defend — including one I got wrong
 
 **I kept a change that lowered my score.** Fixing (a) and (b) moved within-1% from **11/25 down to
@@ -126,7 +168,59 @@ isolation test I'd built was not a valid instrument, because forcing the trigger
 
 ---
 
-## 8. Where it's weak — say this before you're asked
+## 8. Where it's weak — say this before you're asked, with numbers
+
+Three limitations, each quantified. Volunteering these is stronger than being caught by them.
+
+**(1) Variable-spend sizing is optimistic, and I can name the mechanism.**
+`affordable_now` fires on **26.4%** of the 250 (66 rows) against **12%** in the samples, while
+rows carrying a spending change fire at **6.4%** against 12%. Those are two sides of one defect:
+a forecast that judges too many requests payable outright never triggers the change search.
+*Be careful with the ratio* — the sample rate is 3 of 25, whose 95% interval runs roughly 3–31%,
+so "2.2x" claims more precision than 25 samples support. The real argument is that **two
+independent measures point the same way**. I also ruled out the obvious cause: only **3** series
+groups are discarded across all 250 rows and just **0.35%** of event rows go unexplained, so it
+is *not* detection — it is how each occurrence of a variable expense is sized.
+
+**(2) Several rules are fitted on 1–2 examples; here is each one's blast radius.**
+Samples are `user_01`–`user_25`, eval is `user_26`–`user_275` — **zero overlap**, so nothing is
+validated on the rows being scored.
+
+| Rule | Fitted on | Fires on |
+|---|---|---|
+| not_affordable explanation variant | n=2 | decides 70 rows |
+| Change-set selection tie-break | **unvalidated** | decisive on 15 of 16 change rows |
+| `reduce_to` -> `minimum_allowed_amount` | n=2 | 11 rows |
+| stop-vs-reduce preference | n=1 | 8 rows |
+| Late plan deprioritised, not eliminated | **no sample precedent** | 5 rows |
+| Single-observation income skipped | **no sample precedent** | 6 rows, decision-neutral |
+
+Two are worth naming unprompted. The **5 late-plan rows** (`request_77`, `125`, `136`, `113`,
+`81`) — three miss the deadline by a **single day**; under the opposite reading all five flip to
+`not_affordable`. And an **open conflict**: we blank `earliest_date_for_full_payment` on
+not_affordable rows, but spec line 163 says that field measures capacity *independently of
+preferences*; **11 of 70** rows have real capacity and emit a blank. I tried to settle it against
+ground truth and could not — the only two samples that would discriminate are `request_05` and
+`request_10`, precisely our two worst forecast errors.
+
+**(3) Evidence covers 87 of 198 messages (44%) — a quota wall, not a design limit.**
+The free tier enforces 8,000 tokens/minute *and* a daily token cap. `gpt-oss-120b` exhausted its
+daily allowance, so extraction falls through a four-model chain and records which model answered
+each entry (68 of 87 came from `gpt-oss-20b`). Evidence currently changes **12 of the 250** scored
+rows, **8** of them on status or method. Everything is cached and resumable: one command
+continues, and `output.csv` regenerates from the cache with no key.
+
+## 8b. Two things a judge will notice while skimming — have the answer ready
+
+- **`request_133` shows `amount_safe_to_pay` = 100% of requested and still says not affordable.**
+  Correct per spec: that user accepts *only* `partial_payment` while the request sets
+  `allows_partial_payment=false`, so no method is both accepted and available and
+  `not_recommended` is the prescribed fallback. Six rows look like this.
+- **Sample scores look low (6/25 on exact amount).** That number is against a hidden simulator's
+  exact arithmetic; status is 20/25 and method 21/25. I also deliberately *kept* a change that
+  lowered the score — see §6 — because the detection it replaced was provably wrong.
+
+## 8c. Where it's weak — the original list
 
 - **The forecast is still optimistic on some users.** `affordable_now` is over-represented vs the
   sample distribution. The residual is in how variable spending is *sized* per occurrence, not in

@@ -675,3 +675,61 @@ Measured against the alternative (`assume_monthly`): the **decision is identical
 (`not_affordable/not_recommended` either way), and only `amount_safe_to_pay` differs, on **two**
 rows - request_107 (0 -> 611.67) and request_197 (0 -> 21,755,630.56). Bounded and
 decision-neutral.
+
+## Verification of the 7 evidence-changed rows — found a bug my tests could not
+
+Inspecting each changed row by hand, rather than counting them, turned up a defect in **my own
+deterministic fallback**, not in the model.
+
+**Only 2 of the 7 rows had changed because of message evidence at all.** The other 5 changed via
+the blank-amount fallback, and one was catastrophically wrong:
+
+```
+request_78 (no message whatsoever): series 'transport' 2,099.40 -> 180,816.93   (86x)
+                                    trough 100,565.25 -> -3,023,997.72
+```
+
+Cause: `event_7307` is a blank transport row denominated in **USD**, while all 35 of that user's
+same-category settled rows are **INR**. `deterministic_blank_amount` returns a median of the
+user's own history - a **home-currency** figure - and it was assigned as the event's *raw* amount.
+`home_amount()` then converted it a second time at the USD->INR rate. Every validator and all 42
+unit tests passed, because the value was structurally valid; only its **unit** was wrong.
+
+Fixed in `apply_evidence_to_events`: a row filled from the fallback is also marked home-currency,
+so no second conversion occurs. After the fix `request_78`'s transport is 2,169.89 and its trough
+102,523.67.
+
+**Residual, recorded not fixed:** `_historical_reference_amount` still medians raw `amount`
+values without normalising currency. It is currency-blind everywhere it is used, including the
+10x sanity bound in `reject_unsafe_delta`. It happens to be harmless on this dataset because
+every affected user's same-category history is single-currency, but it is wrong in principle.
+
+### The two genuine evidence reads, checked by eye
+
+- **request_60** - message: *"Your next salary is reduced to USD 530.40."* Model returned
+  `amend_next_occurrence salary=530.40`. Detection had 291.72, so evidence **raises** it. Faithful.
+- **request_52** - message: *"Your first salary from the new employer is INR 69000. It is
+  confirmed for 2024-06-15."* Model returned `delay event_4854 -> 2024-06-15`. The date is a
+  faithful read, but the model **did not capture the stated amount (69000)** - a partial read
+  rather than an over-read. It pushes income later, deepening the trough and moving the row to
+  `not_affordable`. Directionally defensible; incomplete.
+
+No hallucinated event ids, no invented amounts, nothing rejected by the guardrail across the set.
+
+## Final state
+
+| Artifact | State |
+|---|---|
+| `output.csv` | 250 rows, **0 ERROR, 0 WARN**, columns exact, no empty required fields |
+| Evidence cache | **87 / 198 messages (44%)**; 68 entries from `gpt-oss-20b` after `gpt-oss-120b` hit its daily cap |
+| Evidence impact | **12 of 250** scored rows changed, **8** on status/method |
+| Guardrail tests | **42/42**, no key or network |
+| Sample scores | unchanged by the eval-side extraction, as predicted (samples are `user_01`-`user_25`) |
+| `usage_report.md` | 87 calls, 137,172 tokens, rebuilt **from the committed cache** |
+
+`usage_report.md` is now derived from the cache rather than an in-process counter, because a
+long extraction can be killed before writing its tally (autosave preserves the cache, not the
+counter) and the cache-only run that writes `output.csv` makes zero calls. The cost column is
+explicitly labelled a **lower bound**: a published rate was available for `gpt-oss-120b` but not
+for `gpt-oss-20b`, which contributed 68 of the 87 calls, and inventing a rate would have been
+worse than admitting the gap.
