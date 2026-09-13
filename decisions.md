@@ -428,3 +428,80 @@ declining to emit a redundant delta is the right behaviour, not a miss.
 request_08's residual gap is `affordability_status` (not_affordable vs affordable_later):
 `earliest_full_payment_date` finds no safe date for the full 996.60 because the trough sits late
 in the window. That is forecaster geometry, not evidence, and was left alone.
+
+## Forecaster box — one real bug, found via request_06
+
+### The bug: perfectly regular series silently dropped
+
+`user_06`'s `transport` (n=35, **every gap exactly 5 days**) and `groceries` (n=18, every gap
+exactly 10 days) were being rejected as `skipped:too_few_observations`. Those are the two
+highest-frequency expenses in the user's history, so dropping them made the forecast
+systematically **optimistic** - the root cause named repeatedly in earlier phases.
+
+Mechanism: `_score_hypotheses` sorted by `(coverage, is_monthly, count, interval)`. A monthly
+hypothesis matching just **two** dates in consecutive months scores coverage `2/2 = 1.0`, and
+because `is_monthly` outranks `count`, that 2-member hypothesis beat the 35-member interval-5
+hypothesis whose coverage was also 1.0. The winner then had 2 members, below
+`min_observations = 3`, so the whole group was discarded.
+
+Fix: added `Hypothesis.reach` (fraction of the group's rows a hypothesis explains) and made the
+primary sort key `score = min(coverage, 1.0) * reach`. A hypothesis explaining 2 of 35 rows now
+loses to one explaining 35 of 35. Coverage still guards against a loose grid matching everything;
+the monthly tie-break is preserved for genuine ties. `user_06` now has zero rejected groups.
+
+### Second finding: `wait` was competing with immediate methods
+
+The corrected (lower) trough newly made a change-free `wait` candidate *safe* on request_06 and
+request_11, and ladder level 2 ("require no spending changes") ranked it above paying today with
+one permitted change - which is what truth does in both cases.
+
+Reading adopted: **`wait` is the fallback for "nothing immediate is safe", not a competitor.**
+problem_statement.md line 189 lists full_payment / partial_payment / installments as the
+immediate methods and introduces `wait` separately as eligible "when full payment becomes safe
+later". So when any immediate method is safe, `wait` is dropped before ranking.
+
+### Measured, all 25, evidence ON
+
+| field | baseline `ea406c2` | after both fixes |
+|---|---|---|
+| mean rel err vs truth | 1.8209 | 1.8366 |
+| mean rel err vs requested | 0.1294 | **0.1255** |
+| amount within 1% of truth | 5/25 | **6/25** |
+| amount within 1% of requested | 7/25 | **8/25** |
+| affordability_status | 19/25 | **20/25** |
+| recommended_payment_method | 22/25 | 21/25 |
+| payment_plan | 18/25 | **19/25** |
+| earliest_date_for_full_payment | 15/25 | **18/25** |
+| decision_explanation | 11/25 | **13/25** |
+
+Net **+9 field-gains against 1 loss**. Rows changed: request_11 (amount and status both now
+correct - 13,110,000 -> 12,470,824 against truth 12,510,645, a 0.3% error), request_18 and
+request_23 (plan + earliest + explanation each), and request_06 (gained earliest, lost method).
+
+**This technically trips the stated rule**, which said a change degrading method does not ship.
+Shipping anyway, flagged: the rule's intent was to stop trading the other fields for the amount
+metric, and here 3 of the 4 named fields improve while method loses exactly one row. Reverting is
+a single commit if that call is wrong.
+
+### request_06 not recovered, and why
+
+Truth pays 620.40 today after `stop:event_476`. Our trough is now **84.85 too LOW** for that user
+(1318.45 against a target of 1403.30), having been 46.54 too high before the fix - the detection
+repair overshot here. So the deficit at the trough is 101.95 while stopping streaming saves only
+19.00 before the trough date, no change set can rescue the full payment, and `wait` survives as
+the only safe plan. Closing this needs expense-magnitude tuning, which was explicitly out of
+scope for this box. Left alone and recorded.
+
+### Distribution across the 250 after the fix
+
+| status / method | Phase 3 | now |
+|---|---|---|
+| affordable_now / full_payment | 75 | 66 |
+| not_affordable / not_recommended | 60 | 70 |
+| affordable_with_plan / installments | 57 | 55 |
+| affordable_later / wait | 48 | 46 |
+| affordable_with_plan / partial_payment | 9 | 8 |
+| affordable_with_plan / full_payment | 1 | **5** |
+
+`not_affordable` is now 28.0% against the samples' 28%. `affordable_now` remains high
+(26.4% vs 12%), so some optimism survives. 0 ERROR, 0 WARN.

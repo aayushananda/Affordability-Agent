@@ -588,6 +588,17 @@ def plan_request(
             candidate.spending_changes = rescue
             safe.append(candidate)
 
+    # `wait` is the fallback for "nothing immediate is safe", not a competitor to an
+    # immediate method. problem_statement.md line 189 lists full_payment /
+    # partial_payment / installments as the immediate methods and introduces wait
+    # separately, as eligible "when full payment becomes safe later". Truth bears this
+    # out on request_06 and request_11: both have a safe change-free wait AND a
+    # same-day full payment reachable with one permitted spending change, and both
+    # choose the same-day payment - which ladder level 2 ("require no spending
+    # changes") would otherwise rank below waiting.
+    if any(c.method != "wait" for c in safe):
+        safe = [c for c in safe if c.method != "wait"]
+
     safe.sort(key=lambda c: rank_key(c, request))
     chosen = safe[0] if safe else None
 

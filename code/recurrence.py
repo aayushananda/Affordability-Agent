@@ -161,10 +161,29 @@ class Hypothesis:
     interval_days: Optional[int]
     indices: list[int]
     coverage: float              # observed occurrences / grid slots they span
+    group_size: int              # how many rows the whole group holds
 
     @property
     def count(self) -> int:
         return len(self.indices)
+
+    @property
+    def reach(self) -> float:
+        """Fraction of the group's rows this hypothesis actually explains."""
+        return self.count / max(self.group_size, 1)
+
+    @property
+    def score(self) -> float:
+        """Density on its own grid, weighted by how much of the group it covers.
+
+        Coverage alone is not enough. A monthly hypothesis matching just two dates
+        in consecutive months scores coverage 1.0, and with coverage as the sole
+        primary key it outranked a 35-observation every-5-days hypothesis whose
+        coverage was also 1.0 - dropping user_06's transport and groceries series
+        entirely as "too few observations". Weighting by reach makes a hypothesis
+        that explains 2 of 35 rows lose to one that explains 35 of 35.
+        """
+        return min(self.coverage, 1.0) * self.reach
 
 
 def _score_hypotheses(dates: list[date], indices: list[int]) -> list[Hypothesis]:
@@ -178,11 +197,14 @@ def _score_hypotheses(dates: list[date], indices: list[int]) -> list[Hypothesis]
     monthly reading win on the evidence instead of by assumption.
     """
     hypotheses: list[Hypothesis] = []
+    total = max(len(indices), 1)
 
     monthly = _monthly_consistent(dates, indices)
     if len(monthly) >= 2:
         span = _months_between(dates[monthly[0]], dates[monthly[-1]]) + 1
-        hypotheses.append(Hypothesis("monthly", None, monthly, len(monthly) / max(span, 1)))
+        hypotheses.append(
+            Hypothesis("monthly", None, monthly, len(monthly) / max(span, 1), total)
+        )
 
     gaps = {
         (dates[indices[i + 1]] - dates[indices[i]]).days
@@ -193,7 +215,9 @@ def _score_hypotheses(dates: list[date], indices: list[int]) -> list[Hypothesis]
         if len(picked) < 2:
             continue
         span = (dates[picked[-1]] - dates[picked[0]]).days // gap + 1
-        hypotheses.append(Hypothesis("interval", gap, picked, len(picked) / max(span, 1)))
+        hypotheses.append(
+            Hypothesis("interval", gap, picked, len(picked) / max(span, 1), total)
+        )
 
     # Coverage is capped at 1.0: a tolerant interval grid can match more rows than
     # it has slots (a 30/31-alternating monthly series scores 1.25 against a 31-day
@@ -202,7 +226,7 @@ def _score_hypotheses(dates: list[date], indices: list[int]) -> list[Hypothesis]
     # billing day and loses the next real occurrence.
     hypotheses.sort(
         key=lambda h: (
-            round(min(h.coverage, 1.0), 3),
+            round(h.score, 4),
             h.cadence == "monthly",
             h.count,
             h.interval_days or 99,
