@@ -46,6 +46,19 @@ TEXT_MODEL = "openai/gpt-oss-120b"
 VISION_MODEL = "qwen/qwen3.8-27b"
 PROVIDER = "Groq"
 
+# Quotas are metered per model, so when one exhausts its daily token allowance the
+# next still has budget. Ordered by preference; extraction falls through on a
+# per-day rejection and records which model actually answered.
+TEXT_MODEL_FALLBACKS = (
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "qwen/qwen3.8-27b",
+    "qwen/qwen3.6-27b",
+)
+
+# Just above the observed maximum completion length across cached extractions.
+MAX_COMPLETION_TOKENS = 400
+
 # Groq's edge rejects the default Python-urllib User-Agent with Cloudflare 1010,
 # with or without credentials. A conventional client UA is required.
 USER_AGENT = "curl/8.5.0"
@@ -449,11 +462,18 @@ class EvidenceCache:
                 self._data = {}
 
     @staticmethod
-    def key(item_id: str, model: str) -> str:
-        return f"{item_id}|{PROMPT_VERSION}|{model}"
+    def key(item_id: str, model: str = "") -> str:
+        """Keyed on (item, prompt version) only.
 
-    def get(self, item_id: str, model: str) -> Optional[dict]:
-        value = self._data.get(self.key(item_id, model))
+        The model is recorded *inside* the entry rather than in the key. Extraction
+        falls back across models when one exhausts its daily quota, and a
+        model-bearing key would hide an entry produced by the fallback model from
+        the next run - silently re-paying for work already done.
+        """
+        return f"{item_id}|{PROMPT_VERSION}"
+
+    def get(self, item_id: str, model: str = "") -> Optional[dict]:
+        value = self._data.get(self.key(item_id))
         if value is None:
             return None
         self.hits += 1
@@ -466,7 +486,7 @@ class EvidenceCache:
     AUTOSAVE_EVERY = 5
 
     def put(self, item_id: str, model: str, payload: dict) -> None:
-        self._data[self.key(item_id, model)] = payload
+        self._data[self.key(item_id)] = payload
         self.misses += 1
         if self.misses % self.AUTOSAVE_EVERY == 0:
             self.save()
@@ -692,6 +712,8 @@ class CompletionResult:
     parsed: Optional[dict]
     ok: bool
     error: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
 
 
 class GroqClient:
@@ -770,6 +792,13 @@ class GroqClient:
             except urllib.error.HTTPError as exc:
                 detail = exc.read(400).decode("utf-8", "replace")
                 last_error = f"HTTP {exc.code}: {detail[:180]}"
+                if exc.code == 429 and ("per day" in detail or "TPD" in detail):
+                    # A daily quota rejection will not clear by waiting inside this
+                    # run. Return immediately so the caller can fall through to a
+                    # model with its own separate daily budget, instead of burning
+                    # five 70-second sleeps on a model that is done for the day.
+                    print(f"    [api] {model} daily quota exhausted")
+                    return CompletionResult(None, False, last_error)
                 if exc.code == 429:
                     # Use the provider's own reset clock rather than a blind sleep.
                     # The throttle window is per-process, so a fresh run always
@@ -815,7 +844,9 @@ class GroqClient:
             text = parts[1] if len(parts) > 1 else text
             text = text.removeprefix("json").strip()
         try:
-            return CompletionResult(json.loads(text), True)
+            return CompletionResult(json.loads(text), True,
+                                    prompt_tokens=prompt_tokens,
+                                    completion_tokens=completion_tokens)
         except json.JSONDecodeError:
             print(f"    [api] non-JSON response: {text[:160]!r}")
             return CompletionResult(None, False, "non-JSON response")
@@ -888,18 +919,29 @@ def extract_message_deltas(
         return [], False
 
     candidates = candidate_events_for(message, events_for_user)
-    result = client.complete_json(
-        TEXT_MODEL,
-        MESSAGE_EXTRACTION_SYSTEM_PROMPT,
-        build_message_extraction_prompt(
-            message.message_text, message.source_type, message.sent_at, candidates
-        ),
-        # Groq counts max_completion_tokens against the 8000/min budget up front, so
-        # an oversized reservation directly reduces throughput. Observed completions
-        # run 200-400 tokens; 512 leaves headroom without wasting budget.
-        max_tokens=512,
+    user_content = build_message_extraction_prompt(
+        message.message_text, message.source_type, message.sent_at, candidates
     )
-    if not result.ok:
+
+    # The provider charges the RESERVED max_completion_tokens against both the
+    # per-minute and per-day budgets, not the tokens actually produced, so an
+    # oversized reservation directly shrinks how much work the daily quota buys.
+    # Observed completions across the cached extractions average ~304 tokens.
+    result = None
+    used_model = None
+    for model in TEXT_MODEL_FALLBACKS:
+        result = client.complete_json(
+            model, MESSAGE_EXTRACTION_SYSTEM_PROMPT, user_content,
+            max_tokens=MAX_COMPLETION_TOKENS,
+        )
+        if result.ok:
+            used_model = model
+            break
+        if "per day" not in result.error and "TPD" not in result.error:
+            break                      # not a quota problem; another model won't help
+        print(f"    [fallback] {model} out of daily quota; trying next model")
+
+    if result is None or not result.ok:
         # A failed call is NOT an empty extraction. Caching it would bake a false
         # negative into the committed cache and silently lose real evidence.
         return [], False
@@ -907,7 +949,12 @@ def extract_message_deltas(
     deltas = result.parsed.get("deltas", []) if isinstance(result.parsed, dict) else []
     if not isinstance(deltas, list):
         deltas = []
-    cache.put(message.message_id, TEXT_MODEL, {"deltas": deltas})
+    cache.put(message.message_id, used_model, {
+        "deltas": deltas,
+        "model": used_model,
+        "completion_tokens": result.completion_tokens,
+        "prompt_tokens": result.prompt_tokens,
+    })
     return deltas, False
 
 

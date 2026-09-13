@@ -505,3 +505,173 @@ scope for this box. Left alone and recorded.
 
 `not_affordable` is now 28.0% against the samples' 28%. `affordable_now` remains high
 (26.4% vs 12%), so some optimism survives. 0 ERROR, 0 WARN.
+
+## Priority 1 — Generalization audit
+
+### (a) The split is total
+
+| | |
+|---|---|
+| Sample users | `user_01` … `user_25` |
+| Eval users | `user_26` … `user_275` |
+| **User overlap** | **0** |
+| **request_id overlap** | **0** |
+
+Every inferred rule was fitted on 25 users and is applied to 250 entirely unseen ones. Nothing
+below is validated on the rows actually being scored.
+
+### (b) Firing rates on the 250 vs the samples
+
+| Rule | Fires on 250 | Rate | Sample rate (truth) | Verdict |
+|---|---|---|---|---|
+| R6 `affordable_now` template | 66 | **26.4%** | 3/25 = **12%** | **2.2x — flagged** |
+| R1 not_affordable variant selector | decides 70 | — | — | fitted n=2 |
+| — "Do not proceed" branch | 10 | 14.3% of n_a | 2/7 = 28.6% | half, but n=2 |
+| — "Do not make payment by" branch | 60 | 85.7% of n_a | 5/7 = 71.4% | — |
+| R6 `wait` template | 46 | 18.4% | 6/25 = 24% | close |
+| R3 change-set tie-break (unvalidated) | 15 | **93.8% of change rows** | 2/3 | **decisive almost always** |
+| R2 `reduce_to` -> `minimum_allowed_amount` | 11 | 68.8% of change rows | 2/3 = 66.7% | matches |
+| R4 stop chosen | 8 | 50% of change rows | 2/3 = 66.7% | close |
+| R5 late-completing plan kept | 5 | 2.0% | **0/25** | **no sample precedent** |
+| Rows carrying any change | 16 | **6.4%** | 3/25 = **12%** | **half — flagged** |
+| `not_affordable` overall | 70 | 28.0% | 7/25 = 28% | matches exactly |
+
+### (c) Generalization failure signals
+
+1. **`affordable_now` fires at 2.2x the sample rate (26.4% vs 12%), while rows carrying a
+   spending change fire at half (6.4% vs 12%).** These are the same defect seen from two sides:
+   the forecast still judges too many requests payable outright, so the change-search never
+   triggers. 66 rows carry a template whose ground-truth rate is half that. This is the single
+   largest generalization risk and it is a *forecast* problem, not a rule problem.
+2. **R5 (late-completing plan deprioritised rather than eliminated) decides 5 scored rows and
+   has zero sample precedent** — no sample has an `earliest` past its deadline, so this reading
+   was never testable and is live on 5 rows.
+3. **R3 (change-set tie-break, already flagged unvalidated) is decisive on 15 of 16 change
+   rows.** Whenever changes are used at all, an unvalidated rule is choosing which ones.
+4. **R1's "Do not proceed" branch fires at half its sample rate** (14.3% vs 28.6% of
+   not_affordable). With n=2 behind it, this is within noise, but it is worth naming.
+5. **Single-observation income: 6 eval rows (2.4%) project NO income at all; zero samples do.**
+   `single_obs_income_rule="skip"` was chosen as the spec-literal reading and **no sample
+   exercises it**. Exposure measured directly: under the alternative (`assume_monthly`) the
+   *decision* is identical on all 6 rows (`not_affordable/not_recommended` either way); only
+   `amount_safe_to_pay` differs, and only on 2 of the 6 (request_107 0 -> 611.67,
+   request_197 0 -> 21,755,630). **Bounded and decision-neutral.**
+
+### What generalizes well
+
+Recurrence detection transfers cleanly: **10.1 series per user on eval vs 10.2 on samples**,
+**zero** rows with no projected flows, **zero** rows with <=2 detected series, and
+`not_affordable` at 28.0% against the samples' 28%. The structural machinery is not the risk;
+the per-occurrence *sizing* of variable spend is.
+
+## Priority 3a — Is the discarded-series class the mechanism behind affordable_now? No.
+
+Measured across all 250 eval rows, counting every stream a group emits (an earlier version of
+this audit mapped series into a dict by key, so for multi-stream groups the second stream
+overwrote the first and inflated the "suboptimal" count - that measurement was wrong and is
+superseded):
+
+| Metric | Value |
+|---|---|
+| Groups discarded entirely (no series emitted) | **3** |
+| Rows with at least one discarded group | **3 / 250** |
+| Event rows explained by no emitted stream | **78**, out of ~22,500 = **0.35%** |
+| Worst single user | loses **2** event rows across ~10 groups |
+| `affordable_now` rows with any lost observations | 25/66 = 37.9% |
+| Control (all other rows) | 39/184 = 21.2% |
+
+**Verdict: the class is fixed, and it is not the mechanism.** The enrichment in `affordable_now`
+rows is real (37.9% vs 21.2%) but the *magnitude* is negligible - losing two event rows out of
+roughly ninety cannot move a 90-day trough enough to flip an affordability decision. The
+`coverage x reach` fix did its job; what remains is a rounding-level residue.
+
+No fix applied. Any further change here would require a new inferred rule, so per instruction:
+reported and stopped. The remaining `affordable_now` excess is per-occurrence **sizing** of
+variable spend, not series **detection**.
+
+### How to state the affordable_now claim honestly
+
+Do **not** say "2.2x". The sample rate is **3 of 25**; a 95% interval on that proportion runs
+roughly 3%-31%, so 26.4% is not cleanly outside it and "2.2x" claims precision 25 samples cannot
+support. The defensible argument is that **two independent measures point the same way**:
+`affordable_now` is high (26.4% vs 12%) *and* rows carrying a spending change are low
+(6.4% vs 12%). Those are two sides of one mechanism - a forecast that judges too many requests
+payable outright never triggers the change search - and the agreement between them is the
+evidence, not either ratio on its own.
+
+## Priority 3b — Self-consistency sweep, all 250 rows
+
+| Check | Result |
+|---|---|
+| `affordable_now` with `amount_safe_to_pay` < requested | **0** |
+| `not_affordable` with a large safe amount | **6** - all spec-correct, see below |
+| Spending change attached to an already-safe plan | **0** |
+| Explanation naming an amount absent from the row | **0** |
+| `earliest` before `request_date` | **0** |
+| `earliest` beyond the 90-day horizon | **0** |
+| Installment plan whose option is not in that request | **0** |
+| Installment dates not matching the option | **0** |
+
+Two of my own checks produced false positives before they produced anything real: the
+"explanation amount not in row" scan first flagged 60 rows on the **year** inside a long-form
+date, then 76 rows on the literal **90** in "over the next 90 days". After excluding both, the
+count is **0**. Worth remembering that a failing check is guilty until proven innocent.
+
+### The 6 `not_affordable` rows with a large safe amount are correct but look wrong
+
+Examples: request_133 (safe = **100%** of requested), request_251 (100%), request_152 (79%),
+request_80 (52%). In every case **no candidate plan can legally be built**:
+
+- request_133 - user accepts only `partial_payment`, but the request sets
+  `allows_partial_payment=false`. No method is both accepted and available.
+- request_251 - accepts partial/installments; partial is forbidden by the request and the only
+  installment option runs 15 months against `max_installment_months=11`.
+- request_80 - accepts installments only, `max_installment_months=3`, options are 15 and 24 months.
+
+This is exactly what the spec prescribes ("`not_recommended` is the fallback when no safe
+eligible payment is available"), but a human skimming the CSV sees "they have 100% of the money
+and you said not affordable". **Have the explanation ready.**
+
+### Open rule conflict: blank `earliest` on not_affordable rows
+
+Our inferred rule blanks `earliest_date_for_full_payment` whenever the status is
+`not_affordable`. problem_statement.md line 163 says the opposite in spirit: that field
+"measures financial capacity independently of the user's payment-method preferences".
+
+**11 of our 70 `not_affordable` rows have real in-window capacity and still emit a blank**
+(request_52, 76, 109, 119, 133, 152, 163, 251, 266, 270, 274).
+
+I tried to settle it against ground truth and **could not**. Two of the seven not_affordable
+samples (request_05, request_10) do show computed capacity while truth blanks the field - which
+looks like confirmation, except those are **precisely our two worst forecast errors**
+(safe 15,488 vs truth 737; 266,700 vs truth 12,700). Truth almost certainly sees no capacity
+there at all, which is equally consistent with line 163. The samples cannot distinguish the two
+readings because the only rows that would discriminate are the rows where our own forecast is
+most wrong. **Left unchanged and flagged.**
+
+### The 5 late-completing-plan rows (R5), both readings
+
+| request | plan ends | deadline | over by |
+|---|---|---|---|
+| request_77 | 2025-11-15 | 2025-11-14 | **1 day** |
+| request_125 | 2025-11-15 | 2025-11-14 | **1 day** |
+| request_136 | 2024-06-15 | 2024-06-14 | **1 day** |
+| request_113 | 2026-11-15 | 2026-10-19 | 27 days |
+| request_81 | 2026-09-15 | 2026-07-14 | 63 days |
+
+All five are `affordable_later/wait`. **Current reading (deprioritise):** a late plan still
+competes and loses at ladder level 1, so these stay `affordable_later/wait`. **Alternative
+(eliminate):** no eligible plan survives and all five become
+`not_affordable/not_recommended`. Note three of the five miss by a **single day**, each landing
+on a salary date one day past the deadline - under the eliminate reading a one-day slip flips
+the entire recommendation. No sample has an `earliest` past its deadline, so neither reading is
+testable on the data we have.
+
+### The 6 no-income rows, bounded
+
+`single_obs_income_rule="skip"` zeroes projected income for 6 eval rows (request_107, 161, 197,
+233, 242, 269), each a user with exactly **one** credit event. No sample exercises this rule.
+Measured against the alternative (`assume_monthly`): the **decision is identical on all six**
+(`not_affordable/not_recommended` either way), and only `amount_safe_to_pay` differs, on **two**
+rows - request_107 (0 -> 611.67) and request_197 (0 -> 21,755,630.56). Bounded and
+decision-neutral.

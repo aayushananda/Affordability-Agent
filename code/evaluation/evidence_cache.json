@@ -1,5 +1,5 @@
 {
-  "message_01|v2|openai/gpt-oss-120b": {
+  "message_01|v2": {
     "deltas": [
       {
         "category": "salary",
@@ -7,15 +7,18 @@
         "new_amount": 42750000,
         "type": "amend_next_occurrence"
       }
-    ]
+    ],
+    "model": "openai/gpt-oss-120b"
   },
-  "message_02|v2|openai/gpt-oss-120b": {
-    "deltas": []
+  "message_02|v2": {
+    "deltas": [],
+    "model": "openai/gpt-oss-120b"
   },
-  "message_03|v2|openai/gpt-oss-120b": {
-    "deltas": []
+  "message_03|v2": {
+    "deltas": [],
+    "model": "openai/gpt-oss-120b"
   },
-  "message_04|v2|openai/gpt-oss-120b": {
+  "message_04|v2": {
     "deltas": [
       {
         "category": "salary",
@@ -23,18 +26,20 @@
         "new_amount": 1037.52,
         "type": "amend_next_occurrence"
       }
-    ]
+    ],
+    "model": "openai/gpt-oss-120b"
   },
-  "message_05|v2|openai/gpt-oss-120b": {
+  "message_05|v2": {
     "deltas": [
       {
         "event_id": "event_578",
         "new_date": "2024-09-23",
         "type": "delay"
       }
-    ]
+    ],
+    "model": "openai/gpt-oss-120b"
   },
-  "message_06|v2|openai/gpt-oss-120b": {
+  "message_06|v2": {
     "deltas": [
       {
         "category": "salary",
@@ -42,50 +47,262 @@
         "new_amount": 1422.85,
         "type": "amend_next_occurrence"
       }
-    ]
+    ],
+    "model": "openai/gpt-oss-120b"
   },
-  "message_07|v2|openai/gpt-oss-120b": {
-    "deltas": []
+  "message_07|v2": {
+    "deltas": [],
+    "model": "openai/gpt-oss-120b"
   },
-  "message_08|v2|openai/gpt-oss-120b": {
+  "message_08|v2": {
     "deltas": [
       {
         "event_id": "event_941",
         "new_amount": 38760000,
         "type": "amend_amount"
       }
-    ]
+    ],
+    "model": "openai/gpt-oss-120b"
   },
-  "message_09|v2|openai/gpt-oss-120b": {
-    "deltas": []
+  "message_09|v2": {
+    "deltas": [],
+    "model": "openai/gpt-oss-120b"
   },
-  "message_10|v2|openai/gpt-oss-120b": {
-    "deltas": []
+  "message_10|v2": {
+    "deltas": [],
+    "model": "openai/gpt-oss-120b"
   },
-  "message_11|v2|openai/gpt-oss-120b": {
-    "deltas": []
+  "message_11|v2": {
+    "deltas": [],
+    "model": "openai/gpt-oss-120b"
   },
-  "message_12|v2|openai/gpt-oss-120b": {
-    "deltas": []
+  "message_12|v2": {
+    "deltas": [],
+    "model": "openai/gpt-oss-120b"
   },
-  "message_13|v2|openai/gpt-oss-120b": {
-    "deltas": []
+  "message_13|v2": {
+    "deltas": [],
+    "model": "openai/gpt-oss-120b"
   },
-  "message_14|v2|openai/gpt-oss-120b": {
-    "deltas": []
+  "message_14|v2": {
+    "deltas": [],
+    "model": "openai/gpt-oss-120b"
   },
-  "message_15|v2|openai/gpt-oss-120b": {
-    "deltas": []
+  "message_15|v2": {
+    "deltas": [],
+    "model": "openai/gpt-oss-120b"
   },
-  "message_16|v2|openai/gpt-oss-120b": {
-    "deltas": []
+  "message_16|v2": {
+    "deltas": [],
+    "model": "openai/gpt-oss-120b"
   },
-  "message_17|v2|openai/gpt-oss-120b": {
+  "message_17|v2": {
     "deltas": [
       {
         "event_id": "event_2165",
         "type": "confirm"
       }
-    ]
+    ],
+    "model": "openai/gpt-oss-120b"
+  },
+  "message_18|v2": {
+    "completion_tokens": 352,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1248
+  },
+  "message_19|v2": {
+    "completion_tokens": 382,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1206
+  },
+  "message_21|v2": {
+    "completion_tokens": 261,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1214
+  },
+  "message_25|v2": {
+    "completion_tokens": 158,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1193
+  },
+  "message_26|v2": {
+    "completion_tokens": 268,
+    "deltas": [
+      {
+        "category": "salary",
+        "direction": "credit",
+        "new_amount": 2988,
+        "type": "amend_next_occurrence"
+      }
+    ],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1192
+  },
+  "message_28|v2": {
+    "completion_tokens": 218,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1192
+  },
+  "message_32|v2": {
+    "completion_tokens": 290,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1216
+  },
+  "message_35|v2": {
+    "completion_tokens": 267,
+    "deltas": [
+      {
+        "event_id": "event_4535",
+        "type": "confirm"
+      }
+    ],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1191
+  },
+  "message_38|v2": {
+    "completion_tokens": 248,
+    "deltas": [
+      {
+        "event_id": "event_4854",
+        "new_date": "2024-06-15",
+        "type": "delay"
+      }
+    ],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1217
+  },
+  "message_39|v2": {
+    "completion_tokens": 225,
+    "deltas": [
+      {
+        "event_id": "event_4994",
+        "type": "confirm"
+      }
+    ],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1195
+  },
+  "message_40|v2": {
+    "completion_tokens": 392,
+    "deltas": [
+      {
+        "category": "salary",
+        "direction": "credit",
+        "new_amount": 42460,
+        "type": "amend_next_occurrence"
+      }
+    ],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1211
+  },
+  "message_41|v2": {
+    "completion_tokens": 210,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1213
+  },
+  "message_43|v2": {
+    "completion_tokens": 335,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1220
+  },
+  "message_44|v2": {
+    "completion_tokens": 213,
+    "deltas": [
+      {
+        "category": "salary",
+        "direction": "credit",
+        "new_amount": 530.4,
+        "type": "amend_next_occurrence"
+      }
+    ],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1195
+  },
+  "message_45|v2": {
+    "completion_tokens": 270,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1214
+  },
+  "message_47|v2": {
+    "completion_tokens": 376,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1198
+  },
+  "message_48|v2": {
+    "completion_tokens": 339,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1206
+  },
+  "message_50|v2": {
+    "completion_tokens": 257,
+    "deltas": [
+      {
+        "event_id": "event_6324",
+        "new_date": "2025-02-23",
+        "type": "delay"
+      }
+    ],
+    "model": "openai/gpt-oss-120b",
+    "prompt_tokens": 1205
+  },
+  "message_51|v2": {
+    "completion_tokens": 241,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1197
+  },
+  "message_52|v2": {
+    "completion_tokens": 171,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1219
+  },
+  "message_56|v2": {
+    "completion_tokens": 316,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1220
+  },
+  "message_57|v2": {
+    "completion_tokens": 293,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1208
+  },
+  "message_58|v2": {
+    "completion_tokens": 227,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1201
+  },
+  "message_59|v2": {
+    "completion_tokens": 311,
+    "deltas": [],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1211
+  },
+  "message_60|v2": {
+    "completion_tokens": 383,
+    "deltas": [
+      {
+        "category": "salary",
+        "direction": "credit",
+        "new_amount": 158000,
+        "type": "amend_next_occurrence"
+      }
+    ],
+    "model": "openai/gpt-oss-20b",
+    "prompt_tokens": 1216
   }
 }
