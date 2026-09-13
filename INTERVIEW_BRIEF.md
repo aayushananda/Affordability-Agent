@@ -210,6 +210,29 @@ each entry (68 of 87 came from `gpt-oss-20b`). Evidence currently changes **12 o
 rows, **8** of them on status or method. Everything is cached and resumable: one command
 continues, and `output.csv` regenerates from the cache with no key.
 
+**(4) The evidence schema has an effective-from gap, and it leans optimistic.**
+Of the 87 cached extractions, **28 messages state both an amount and a date** and every one
+captured at most one of them. The consequential case is a stated pay rise — *"Your monthly salary
+has increased to USD 2988. The change applies from 2026-07-15"* — where the model correctly
+returns `amend_next_occurrence(salary, 2988)`, but that delta **has nowhere to put the start
+date**, so the raise is applied to *every* projected occurrence in the window rather than only
+from 15 July. That overstates income before the effective date on **7 scored rows**.
+
+Full accounting across the 250: **16 rows carry a partial read — 7 optimistic (this case),
+3 pessimistic** (a `delay` that moves income later without adopting the stated higher amount),
+**6 neutral** (no delta emitted; the detected series is simply retained). A further 9 messages
+returned nothing and that was **correct** — they are pending-invoice notices, and the
+deterministic rules already refuse to count unsettled credits. Net lean is mildly optimistic,
+**compounding the variable-spend sizing bias in (1) rather than offsetting it**.
+
+The fix is small and I can name it exactly: add an `effective_from` date to
+`AmendNextOccurrence` and apply the override only to occurrences on or after it. I did not ship
+it because the schema change requires a prompt change, a prompt change bumps `PROMPT_VERSION`,
+and `PROMPT_VERSION` is part of the cache key — invalidating all **87** cached extractions, which
+the provider's free-tier **daily** token quota could not re-extract before the deadline. Shipping
+it would have traded a measured, bounded bias on 7 rows for zero evidence on 250. *That is a
+deliberate cost decision, not an oversight.*
+
 ## 8b. Two things a judge will notice while skimming — have the answer ready
 
 - **`request_133` shows `amount_safe_to_pay` = 100% of requested and still says not affordable.**

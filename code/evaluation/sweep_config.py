@@ -1,5 +1,10 @@
 """Grid-search ForecastConfig against the solved samples.
 
+RETAINED AS PROVENANCE, NOT ON ANY RUN PATH. This is the Phase 1 config search
+whose results are cited in decisions.md; `main.py` never imports it. Kept so the
+recorded score progression can be reproduced and audited, not because the
+pipeline needs it.
+
 Variable series (groceries, transport, dining, utilities) have no single "true"
 per-occurrence amount, so how they are aggregated is a modelling choice rather
 than something the spec dictates. This script measures that choice instead of

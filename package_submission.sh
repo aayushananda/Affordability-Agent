@@ -26,7 +26,8 @@ cp README.md           "$PKG/"
 cp requirements.txt    "$PKG/"
 cp decisions.md        "$PKG/"
 cp INTERVIEW_BRIEF.md  "$PKG/"
-cp problem_statement.md "$PKG/" 2>/dev/null || true
+# problem_statement.md is deliberately NOT bundled: it is the organiser's own
+# file and adds nothing a judge does not already have.
 [ -f log.txt ] && cp log.txt "$PKG/"          # chat transcript
 
 # --- source, including the evidence cache and usage report -----------------
